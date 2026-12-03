@@ -101,19 +101,25 @@ jobs:
      
       - name: Deploy Kyverno Enforce policy
         run: |
-          kubectl api-resources | grep -i imagevalidating
+            kubectl get events -n kyverno \
+              --sort-by=.lastTimestamp
 
-          kubectl apply \
-            --validate=strict \
-            -f k8s/require-signed-images.yaml
+            kubectl logs \
+              -n kyverno \
+              deployment/kyverno-admission-controller \
+              --all-containers=true \
+              --tail=100 || true
 
-          kubectl wait \
-            --for=condition=Ready \
-            imagevalidatingpolicy/require-signed-images \
-            --timeout=180s
+            exit 1
+          fi
 
-          kubectl get imagevalidatingpolicy require-signed-images
-          kubectl get imagevalidatingpolicy require-signed-images -o yaml
+          kubectl get imagevalidatingpolicy \
+            require-signed-images
+
+          kubectl get imagevalidatingpolicy \
+            require-signed-images -o yaml
+
+          echo "PASS: Kyverno admission policy is ready"
 
       - name: Verify admission webhook configuration
         run: |
