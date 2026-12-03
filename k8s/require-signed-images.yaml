@@ -1,72 +1,65 @@
 
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
   name: require-signed-images
-  annotations:
-    policies.kyverno.io/title: Require Trusted Signed Images
-    policies.kyverno.io/category: Software Supply Chain Security
 
 spec:
-  background: false
+  validationActions:
+    - Deny
+
+  failurePolicy: Fail
 
   webhookConfiguration:
-    failurePolicy: Fail
     timeoutSeconds: 30
 
-  rules:
-    - name: restrict-image-registry
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-              namespaces:
-                - lab4
-      validate:
-        failureAction: Enforce
-        message: "DENIED: Only the authorized Lab4 ECR repository is allowed."
-        foreach:
-          - list: "request.object.spec.containers"
-            pattern:
-              image: "646478653444.dkr.ecr.us-east-1.amazonaws.com/cyb6102-lab4@sha256:*"
+  evaluation:
+    background:
+      enabled: false
 
-          - list: "request.object.spec.initContainers || `[]`"
-            pattern:
-              image: "646478653444.dkr.ecr.us-east-1.amazonaws.com/cyb6102-lab4@sha256:*"
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: lab4
 
-          - list: "request.object.spec.ephemeralContainers || `[]`"
-            pattern:
-              image: "646478653444.dkr.ecr.us-east-1.amazonaws.com/cyb6102-lab4@sha256:*"
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
 
-    - name: verify-trusted-signature
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-              namespaces:
-                - lab4
+  matchImageReferences:
+    - glob: "*"
 
-      verifyImages:
-        - imageReferences:
-            - "646478653444.dkr.ecr.us-east-1.amazonaws.com/cyb6102-lab4*"
+  credentials:
+    secrets:
+      - ecr-registry-secret
 
-          type: Cosign
-          failureAction: Enforce
-          required: true
-          mutateDigest: false
-          verifyDigest: true
+  attestors:
+    - name: github
+      cosign:
+        keyless:
+          identities:
+            - issuer: "https://token.actions.githubusercontent.com"
+              subject: "https://github.com/idrees5153/cyb6102-lab4/.github/workflows/release.yml@refs/heads/main"
+        ctlog:
+          url: "https://rekor.sigstore.dev"
 
-          imageRegistryCredentials:
-            secrets:
-              - ecr-registry-secret
+  validations:
+    - expression: >-
+        object.spec.containers.all(c,
+          c.image.matches('^646478653444[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/cyb6102-lab4@sha256:[a-f0-9]{64}$'))
+        &&
+        (!has(object.spec.initContainers) ||
+          object.spec.initContainers.all(c,
+            c.image.matches('^646478653444[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/cyb6102-lab4@sha256:[a-f0-9]{64}$')))
+        &&
+        (!has(object.spec.ephemeralContainers) ||
+          object.spec.ephemeralContainers.all(c,
+            c.image.matches('^646478653444[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/cyb6102-lab4@sha256:[a-f0-9]{64}$')))
+      message: "DENIED: Only digest-pinned Lab4 ECR images are allowed."
 
-          attestors:
-            - count: 1
-              entries:
-                - keyless:
-                    issuer: "https://token.actions.githubusercontent.com"
-                    subject: "https://github.com/idrees5153/cyb6102-lab4/.github/workflows/release.yml@refs/heads/main"
-                    rekor:
-                      url: https://rekor.sigstore.dev
+    - expression: >-
+        images.containers.map(image,
+          verifyImageSignatures(image, [attestors.github])).all(e, e > 0)
+      message: "DENIED: verify-trusted-signature - Missing valid signature from the trusted GitHub release workflow."
