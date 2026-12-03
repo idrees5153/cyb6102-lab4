@@ -1,0 +1,56 @@
+
+name: Lab4 Kubernetes Admission Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  admission-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Install Kind
+        run: |
+          curl -fsSL \
+            https://kind.sigs.k8s.io/dl/v0.31.0/kind-linux-amd64 \
+            -o /tmp/kind
+
+          sudo install /tmp/kind /usr/local/bin/kind
+
+          kind version
+
+      - name: Create Kubernetes cluster
+        run: |
+          kind create cluster \
+            --name cyb6102-lab4 \
+            --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f \
+            --wait 180s
+
+      - name: Verify Kubernetes cluster
+        run: |
+          kubectl config current-context
+          kubectl get nodes -o wide
+          kubectl get pods -A
+          kubectl wait --for=condition=Ready \
+            nodes --all --timeout=180s
+
+      - name: Create lab namespace
+        run: |
+          kubectl create namespace lab4
+          kubectl get namespace lab4
+
+      - name: Verify Helm
+        run: helm version
+
+      - name: Check Kyverno releases
+        run: |
+          helm repo add kyverno https://kyverno.github.io/kyverno/
+          helm repo update
+          helm search repo kyverno/kyverno --versions | head -15
+
+      - name: Cluster validation complete
+        run: echo "SUCCESS - Kubernetes cluster is ready"
