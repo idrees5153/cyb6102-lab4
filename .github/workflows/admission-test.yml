@@ -98,29 +98,40 @@ jobs:
             -n lab4 \
             -p '{"imagePullSecrets":[{"name":"ecr-registry-secret"}]}'
 
+     
       - name: Deploy Kyverno Enforce policy
         run: |
+          kubectl api-resources | grep -i imagevalidating
+
           kubectl apply \
             --validate=strict \
             -f k8s/require-signed-images.yaml
 
           kubectl wait \
             --for=condition=Ready \
-            clusterpolicy/require-signed-images \
+            imagevalidatingpolicy/require-signed-images \
             --timeout=180s
 
-          kubectl get clusterpolicy require-signed-images
-          kubectl get clusterpolicy require-signed-images -o yaml
+          kubectl get imagevalidatingpolicy require-signed-images
+          kubectl get imagevalidatingpolicy require-signed-images -o yaml
 
       - name: Verify admission webhook configuration
         run: |
           kubectl get validatingwebhookconfigurations
           kubectl get mutatingwebhookconfigurations
 
-          kubectl get clusterpolicy require-signed-images \
-            -o jsonpath='{.spec.webhookConfiguration.failurePolicy}'
+          ACTION=$(kubectl get imagevalidatingpolicy require-signed-images \
+            -o jsonpath='{.spec.validationActions[0]}')
 
-          echo
+          FAILURE=$(kubectl get imagevalidatingpolicy require-signed-images \
+            -o jsonpath='{.spec.failurePolicy}')
+
+          test "$ACTION" = "Deny"
+          test "$FAILURE" = "Fail"
+
+          echo "Enforcement action: $ACTION"
+          echo "Failure policy: $FAILURE"
+          echo "PASS: Fail-closed enforcement configured"
 
       - name: Positive test - trusted signed image
         run: |
