@@ -98,9 +98,30 @@ jobs:
             -n lab4 \
             -p '{"imagePullSecrets":[{"name":"ecr-registry-secret"}]}'
 
-     
       - name: Deploy Kyverno Enforce policy
         run: |
+          set -euo pipefail
+
+          kubectl api-resources | grep -i imagevalidating
+
+          kubectl apply \
+            --validate=strict \
+            -f k8s/require-signed-images.yaml
+
+          echo "Checking policy readiness..."
+
+          if ! kubectl wait \
+            --for=jsonpath='{.status.conditionStatus.ready}'=true \
+            imagevalidatingpolicy/require-signed-images \
+            --timeout=180s; then
+
+            echo "ERROR: Policy readiness check failed"
+
+            kubectl get imagevalidatingpolicy \
+              require-signed-images -o yaml
+
+            kubectl get pods -n kyverno
+
             kubectl get events -n kyverno \
               --sort-by=.lastTimestamp
 
@@ -174,10 +195,11 @@ jobs:
 
             cat unsigned-rejection.txt
             echo "FAIL: Unsigned image was admitted"
+
             kubectl delete pod unsigned-test -n lab4 \
               --ignore-not-found=true
-            exit 1
 
+            exit 1
           else
             cat unsigned-rejection.txt
 
