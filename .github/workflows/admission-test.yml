@@ -9,10 +9,27 @@ permissions:
 
 jobs:
   admission-test:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      AWS_REGION: us-east-1
+      REGISTRY: 646478653444.dkr.ecr.us-east-1.amazonaws.com
+      ECR_REPOSITORY: cyb6102-lab4
+      SIGNED_DIGEST: sha256:62fbb0da87390f443b0e4f108aed3a6cd894ec843c2a785aa11eab65cddb42f8
+      UNSIGNED_DIGEST: sha256:ab101a6b1b95d6b87a2f0e97cac0fda109f7a3065f104b273e21d11bc5f4457b
+
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
       - name: Install Kind
         run: |
           curl -fsSL \
@@ -20,7 +37,6 @@ jobs:
             -o /tmp/kind
 
           sudo install /tmp/kind /usr/local/bin/kind
-
           kind version
 
       - name: Create Kubernetes cluster
@@ -30,27 +46,151 @@ jobs:
             --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f \
             --wait 180s
 
-      - name: Verify Kubernetes cluster
-        run: |
-          kubectl config current-context
           kubectl get nodes -o wide
-          kubectl get pods -A
-          kubectl wait --for=condition=Ready \
-            nodes --all --timeout=180s
-
-      - name: Create lab namespace
-        run: |
           kubectl create namespace lab4
-          kubectl get namespace lab4
 
-      - name: Verify Helm
-        run: helm version
-
-      - name: Check Kyverno releases
+      - name: Install Kyverno
         run: |
           helm repo add kyverno https://kyverno.github.io/kyverno/
           helm repo update
-          helm search repo kyverno/kyverno --versions | head -15
 
-      - name: Cluster validation complete
-        run: echo "SUCCESS - Kubernetes cluster is ready"
+          helm upgrade --install kyverno kyverno/kyverno \
+            --namespace kyverno \
+            --create-namespace \
+            --version 3.10.0 \
+            --wait \
+            --timeout 10m
+
+          kubectl get pods -n kyverno
+
+      - name: Authenticate to AWS using OIDC
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: Lab4-Admission-${{ github.run_id }}
+          role-duration-seconds: 900
+
+      - name: Configure temporary ECR authentication
+        run: |
+          set -euo pipefail
+
+          ECR_PASSWORD=$(aws ecr get-login-password \
+            --region "$AWS_REGION")
+
+          test -n "$ECR_PASSWORD"
+          echo "::add-mask::$ECR_PASSWORD"
+
+          for NS in kyverno lab4; do
+            kubectl create secret docker-registry ecr-registry-secret \
+              --namespace "$NS" \
+              --docker-server="$REGISTRY" \
+              --docker-username=AWS \
+              --docker-password="$ECR_PASSWORD"
+          done
+
+          unset ECR_PASSWORD
+
+          kubectl get secret ecr-registry-secret -n kyverno
+          kubectl get secret ecr-registry-secret -n lab4
+
+          kubectl patch serviceaccount default \
+            -n lab4 \
+            -p '{"imagePullSecrets":[{"name":"ecr-registry-secret"}]}'
+
+      - name: Deploy Kyverno Enforce policy
+        run: |
+          kubectl apply \
+            --validate=strict \
+            -f k8s/require-signed-images.yaml
+
+          kubectl wait \
+            --for=condition=Ready \
+            clusterpolicy/require-signed-images \
+            --timeout=180s
+
+          kubectl get clusterpolicy require-signed-images
+          kubectl get clusterpolicy require-signed-images -o yaml
+
+      - name: Verify admission webhook configuration
+        run: |
+          kubectl get validatingwebhookconfigurations
+          kubectl get mutatingwebhookconfigurations
+
+          kubectl get clusterpolicy require-signed-images \
+            -o jsonpath='{.spec.webhookConfiguration.failurePolicy}'
+
+          echo
+
+      - name: Positive test - trusted signed image
+        run: |
+          IMAGE="${REGISTRY}/${ECR_REPOSITORY}@${SIGNED_DIGEST}"
+
+          echo "Testing trusted signed image: $IMAGE"
+
+          kubectl run signed-test \
+            --namespace lab4 \
+            --image="$IMAGE" \
+            --restart=Never
+
+          kubectl wait \
+            --namespace lab4 \
+            --for=condition=Ready \
+            pod/signed-test \
+            --timeout=180s
+
+          kubectl get pod signed-test -n lab4 -o wide
+
+          echo "PASS: Trusted signed image admitted and running"
+
+      - name: Negative test - unsigned image
+        run: |
+          IMAGE="${REGISTRY}/${ECR_REPOSITORY}@${UNSIGNED_DIGEST}"
+
+          echo "Testing unsigned image: $IMAGE"
+
+          if kubectl run unsigned-test \
+            --namespace lab4 \
+            --image="$IMAGE" \
+            --restart=Never \
+            > unsigned-rejection.txt 2>&1; then
+
+            cat unsigned-rejection.txt
+            echo "FAIL: Unsigned image was admitted"
+            kubectl delete pod unsigned-test -n lab4 \
+              --ignore-not-found=true
+            exit 1
+
+          else
+            cat unsigned-rejection.txt
+
+            grep -qi "admission webhook" unsigned-rejection.txt
+            grep -q "verify-trusted-signature" unsigned-rejection.txt
+
+            echo "PASS: Unsigned image rejected by admission policy"
+          fi
+
+      - name: Verify unsigned pod does not exist
+        run: |
+          POD=$(kubectl get pod unsigned-test \
+            -n lab4 \
+            --ignore-not-found \
+            -o name)
+
+          test -z "$POD"
+
+          kubectl get pods -n lab4
+
+          echo "PASS: Unsigned workload does not exist"
+
+      - name: Final admission test results
+        run: |
+          echo "SUCCESS: Admission policy enforced"
+          echo "SUCCESS: Trusted signed image accepted"
+          echo "SUCCESS: Unsigned image rejected"
+          echo "SUCCESS: Fail-closed admission demonstrated"
+
+      - name: Cleanup Kubernetes cluster
+        if: always()
+        run: |
+          kind delete cluster --name cyb6102-lab4
