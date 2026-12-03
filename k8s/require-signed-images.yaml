@@ -1,0 +1,72 @@
+
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-signed-images
+  annotations:
+    policies.kyverno.io/title: Require Trusted Signed Images
+    policies.kyverno.io/category: Software Supply Chain Security
+
+spec:
+  background: false
+
+  webhookConfiguration:
+    failurePolicy: Fail
+    timeoutSeconds: 30
+
+  rules:
+    - name: restrict-image-registry
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - lab4
+      validate:
+        failureAction: Enforce
+        message: "DENIED: Only the authorized Lab4 ECR repository is allowed."
+        foreach:
+          - list: "request.object.spec.containers"
+            pattern:
+              image: "646478653444.dkr.ecr.us-east-1.amazonaws.com/cyb6102-lab4@sha256:*"
+
+          - list: "request.object.spec.initContainers || `[]`"
+            pattern:
+              image: "646478653444.dkr.ecr.us-east-1.amazonaws.com/cyb6102-lab4@sha256:*"
+
+          - list: "request.object.spec.ephemeralContainers || `[]`"
+            pattern:
+              image: "646478653444.dkr.ecr.us-east-1.amazonaws.com/cyb6102-lab4@sha256:*"
+
+    - name: verify-trusted-signature
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - lab4
+
+      verifyImages:
+        - imageReferences:
+            - "646478653444.dkr.ecr.us-east-1.amazonaws.com/cyb6102-lab4*"
+
+          type: Cosign
+          failureAction: Enforce
+          required: true
+          mutateDigest: false
+          verifyDigest: true
+
+          imageRegistryCredentials:
+            secrets:
+              - ecr-registry-secret
+
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    issuer: "https://token.actions.githubusercontent.com"
+                    subject: "https://github.com/idrees5153/cyb6102-lab4/.github/workflows/release.yml@refs/heads/main"
+                    rekor:
+                      url: https://rekor.sigstore.dev
