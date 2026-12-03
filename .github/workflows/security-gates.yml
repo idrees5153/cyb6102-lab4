@@ -1,0 +1,62 @@
+
+name: Lab4 Security Gates
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scanning:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan for secrets
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dependency-policy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Lab4-GitHub-Source
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Check dependency versions
+        run: python3 scripts/check-dependencies.py
+
+      - name: Verify installation script protection
+        run: test "$(npm config get ignore-scripts)" = "true"
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Verify base image digest pinning
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          lines = [
+              x for x in Path("Dockerfile").read_text().splitlines()
+              if re.match(r"^\s*FROM\s", x, re.I)
+          ]
+          assert lines, "No base images found"
+          for line in lines:
+              if not re.search(r"@sha256:[a-f0-9]{64}(?:\s|$)", line):
+                  raise SystemExit("DENIED: " + line)
+          print("PASS: Base images pinned to SHA256 digests")
+          PY
