@@ -4,18 +4,76 @@ name: Lab4 Secure Pipeline
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  oidc-test:
+  security-gates:
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Secret scanning
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Dependency policy
+        working-directory: Lab4-GitHub-Source
+        run: |
+          python3 scripts/check-dependencies.py
+          test "$(npm config get ignore-scripts)" = "true"
+          npm ci --ignore-scripts
+
+  build-sign-publish:
+    needs: security-gates
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Build hardened container
+        run: |
+          docker build \
+            -t lab4-app:local \
+            Lab4-GitHub-Source
+
+      - name: Verify non-root runtime
+        run: |
+          test "$(docker inspect lab4-app:local \
+            --format '{{.Config.User}}')" = "10001:10001"
+
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610
+        with:
+          image: lab4-app:local
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: true
+          upload-release-assets: false
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: v3.0.6
+
       - name: Authenticate to AWS using OIDC
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5
         with:
@@ -27,11 +85,71 @@ jobs:
       - name: Verify AWS identity
         run: aws sts get-caller-identity
 
-      - name: Verify ECR access
+      - name: Publish container to ECR
+        id: publish
         run: |
-          aws ecr describe-repositories \
-            --repository-names "${{ vars.ECR_REPOSITORY }}"
+          ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account --output text)
 
-      - name: Confirm successful authentication
-        run: echo "SUCCESS - AWS OIDC authentication completed"
+          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          TAG="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          IMAGE="${REGISTRY}/${ECR_REPOSITORY}"
 
+          aws ecr get-login-password \
+            --region "$AWS_REGION" |
+            docker login --username AWS \
+              --password-stdin "$REGISTRY"
+
+          docker tag lab4-app:local "$IMAGE:$TAG"
+          docker push "$IMAGE:$TAG"
+
+          DIGEST=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$TAG" \
+            --query 'imageDetails[0].imageDigest' \
+            --output text)
+
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          echo "image=$IMAGE@$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Published image: $IMAGE@$DIGEST"
+
+      - name: Sign container with Cosign
+        env:
+          IMAGE: ${{ steps.publish.outputs.image }}
+        run: cosign sign --yes "$IMAGE"
+
+      - name: Attach signed SBOM attestation
+        env:
+          IMAGE: ${{ steps.publish.outputs.image }}
+        run: |
+          cosign attest --yes \
+            --predicate sbom.spdx.json \
+            --type spdxjson "$IMAGE"
+
+      - name: Verify image signature
+        env:
+          IMAGE: ${{ steps.publish.outputs.image }}
+        run: |
+          cosign verify \
+            --certificate-identity="https://github.com/idrees5153/cyb6102-lab4/.github/workflows/release.yml@refs/heads/main" \
+            --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+            "$IMAGE"
+
+      - name: Verify SBOM attestation
+        env:
+          IMAGE: ${{ steps.publish.outputs.image }}
+        run: |
+          cosign verify-attestation \
+            --type spdxjson \
+            --certificate-identity="https://github.com/idrees5153/cyb6102-lab4/.github/workflows/release.yml@refs/heads/main" \
+            --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+            "$IMAGE"
+
+      - name: Release verification complete
+        env:
+          IMAGE: ${{ steps.publish.outputs.image }}
+        run: |
+          echo "SUCCESS: Image signature verified"
+          echo "SUCCESS: SBOM attestation verified"
+          echo "Verified image: $IMAGE"
