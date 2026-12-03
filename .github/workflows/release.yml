@@ -1,1 +1,37 @@
 
+name: Lab4 Secure Pipeline
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  oidc-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Authenticate to AWS using OIDC
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: Lab4-${{ github.run_id }}
+          role-duration-seconds: 900
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Verify ECR access
+        run: |
+          aws ecr describe-repositories \
+            --repository-names "${{ vars.ECR_REPOSITORY }}"
+
+      - name: Confirm successful authentication
+        run: echo "SUCCESS - AWS OIDC authentication completed"
+
