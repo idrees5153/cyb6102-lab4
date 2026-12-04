@@ -59,7 +59,9 @@ spec:
             c.image.matches('^646478653444[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/cyb6102-lab4@sha256:[a-f0-9]{64}$')))
       message: "DENIED: Only digest-pinned Lab4 ECR images are allowed."
 
-    - expression: >-
-        images.containers.map(image,
+      - expression: >-
+        (images.containers +
+         images.initContainers +
+         images.ephemeralContainers).map(image,
           verifyImageSignatures(image, [attestors.github])).all(e, e > 0)
       message: "DENIED: verify-trusted-signature - Missing valid signature from the trusted GitHub release workflow."
