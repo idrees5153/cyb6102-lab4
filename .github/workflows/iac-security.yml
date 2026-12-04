@@ -57,4 +57,4 @@ jobs:
 
       - name: Enforce Terraform security policy
         shell: bash
-        run: bash scripts/check-iac.sh
+        run: bash Lab4-IaC-Source/scripts/check-iac.sh
