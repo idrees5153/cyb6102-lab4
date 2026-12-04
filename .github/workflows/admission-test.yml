@@ -296,8 +296,8 @@ jobs:
             -o jsonpath='{.spec.ephemeralContainers[*].name}')"
 
           echo "PASS: Unsigned ephemeral container rejected"
-          
-          - name: Cleanup Kubernetes cluster
+
+      - name: Cleanup Kubernetes cluster
         if: always()
         run: |
           kind delete cluster --name cyb6102-lab4
