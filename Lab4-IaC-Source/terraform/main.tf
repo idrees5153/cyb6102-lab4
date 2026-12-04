@@ -18,7 +18,7 @@ provider "aws" {
 
 variable "use_cmk" {
   type    = bool
-  default = true
+  default = false
 }
 
 variable "block_public_access" {
