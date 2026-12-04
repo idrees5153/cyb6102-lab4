@@ -229,7 +229,75 @@ jobs:
           echo "SUCCESS: Unsigned image rejected"
           echo "SUCCESS: Fail-closed admission demonstrated"
 
-      - name: Cleanup Kubernetes cluster
+          
+      - name: Negative test - unsigned init container
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SIGNED="${REGISTRY}/${ECR_REPOSITORY}@${SIGNED_DIGEST}"
+          UNSIGNED="${REGISTRY}/${ECR_REPOSITORY}@${UNSIGNED_DIGEST}"
+
+          if OUTPUT=$(kubectl create -f - 2>&1 <<EOF
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: unsigned-init-test
+            namespace: lab4
+          spec:
+            restartPolicy: Never
+            initContainers:
+              - name: unsigned-init
+                image: ${UNSIGNED}
+            containers:
+              - name: app
+                image: ${SIGNED}
+          EOF
+          ); then
+            echo "FAIL: Unsigned init container accepted"
+            exit 1
+          fi
+
+          echo "$OUTPUT"
+          echo "$OUTPUT" | grep -F "admission webhook"
+          echo "$OUTPUT" | grep -F "verify-trusted-signature"
+
+          test -z "$(kubectl get pod unsigned-init-test \
+            -n lab4 --ignore-not-found -o name)"
+
+          echo "PASS: Unsigned init container rejected"
+
+      - name: Negative test - unsigned ephemeral container
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          UNSIGNED="${REGISTRY}/${ECR_REPOSITORY}@${UNSIGNED_DIGEST}"
+
+          PATCH=$(printf \
+            '{"spec":{"ephemeralContainers":[{"name":"unsigned-debug","image":"%s"}]}}' \
+            "$UNSIGNED")
+
+          if OUTPUT=$(kubectl patch pod signed-test \
+            -n lab4 \
+            --subresource=ephemeralcontainers \
+            --type=merge \
+            -p "$PATCH" 2>&1); then
+            echo "FAIL: Unsigned ephemeral container accepted"
+            exit 1
+          fi
+
+          echo "$OUTPUT"
+          echo "$OUTPUT" | grep -F "admission webhook"
+          echo "$OUTPUT" | grep -F "verify-trusted-signature"
+
+          test -z "$(kubectl get pod signed-test \
+            -n lab4 \
+            -o jsonpath='{.spec.ephemeralContainers[*].name}')"
+
+          echo "PASS: Unsigned ephemeral container rejected"
+          
+          - name: Cleanup Kubernetes cluster
         if: always()
         run: |
           kind delete cluster --name cyb6102-lab4
