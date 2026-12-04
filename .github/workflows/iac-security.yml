@@ -1,0 +1,60 @@
+name: Lab4 IaC Security Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iac-policy:
+    name: iac-policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: offline-plan
+      AWS_SECRET_ACCESS_KEY: offline-plan
+      AWS_EC2_METADATA_DISABLED: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Terraform
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          VERSION=1.13.5
+          FILE="terraform_${VERSION}_linux_amd64.zip"
+          URL="https://releases.hashicorp.com/terraform/${VERSION}"
+          curl -fLO "$URL/$FILE"
+          curl -fLO "$URL/terraform_${VERSION}_SHA256SUMS"
+          grep " $FILE$" "terraform_${VERSION}_SHA256SUMS" | sha256sum -c -
+          unzip -o "$FILE"
+          sudo install -m 0755 terraform /usr/local/bin/terraform
+          terraform version
+
+      - name: Install pinned OPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          VERSION=v1.21.4
+          URL="https://github.com/open-policy-agent/opa/releases/download/${VERSION}"
+          curl -fLO "$URL/opa_linux_amd64_static"
+          curl -fLO "$URL/opa_linux_amd64_static.sha256"
+          sha256sum -c opa_linux_amd64_static.sha256
+          sudo install -m 0755 opa_linux_amd64_static /usr/local/bin/opa
+          opa version
+
+      - name: Enforce Terraform security policy
+        shell: bash
+        run: bash Lab4-IaC-Source/scripts/check-iac.sh
